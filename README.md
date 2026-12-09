@@ -149,7 +149,7 @@ O empreiteiro combina um valor com o terceirizado (ex.: pedreiro) e vai pagando 
 
 ### Comissões
 
-Alguém indica um serviço e recebe de 5% a 50% do orçamento da obra. O valor em reais é calculado do orçamento atual (`percentual_centesimos` guarda o percentual x100: 10% = 1000). Cada pagamento vira despesa de comissão, e o a pagar desconta do "pode gastar", como o terceirizado.
+Alguém indica um serviço e recebe de 5% a 50% do LUCRO da obra, não do valor total: lucro = orçamento − gastos (sem contar comissões) − valores a pagar de terceirizados. Ex.: obra de R$ 12.000, pedreiro cobra R$ 10.000, lucro de R$ 2.000; comissão de 10% = R$ 200. Cada pagamento vira despesa de comissão, e o a pagar desconta do "pode gastar", como o terceirizado.
 
 | Método | Rota | Para que |
 |---|---|---|

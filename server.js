@@ -315,12 +315,21 @@ async function totaisTerceirizados(empresaId, obraId) {
 }
 
 // Totais de comissões de uma obra: quem indicou, percentual (5% a 50%) e valor.
-// O valor em reais é calculado do orçamento atual da obra: percentual_centesimos
-// guarda o percentual x100 (10% = 1000). O que já foi pago vira despesa de
-// comissão; o a pagar desconta do "pode gastar" da obra, igual ao terceirizado.
+// O valor em reais é calculado do LUCRO da obra, não do valor total:
+//   lucro = orçamento − gastos (sem contar comissões) − valores a pagar de terceirizados.
+// Ex.: obra de R$ 12.000, pedreiro cobra R$ 10.000, lucro de R$ 2.000;
+// comissão de 10% = R$ 200. O que já foi pago vira despesa de comissão; o
+// a pagar desconta do "pode gastar" da obra, igual ao terceirizado.
 async function totaisComissoes(empresaId, obraId) {
   const obra = await db.get('SELECT orcamento_centavos FROM obras WHERE id = ? AND empresa_id = ?', [obraId, empresaId]);
   const orcamento = obra ? obra.orcamento_centavos : 0;
+  const gastoSemComissao = await db.get(
+    `SELECT COALESCE(SUM(valor_centavos),0) AS t FROM despesas
+     WHERE obra_id = ? AND empresa_id = ? AND categoria <> 'comissao'`,
+    [obraId, empresaId]
+  );
+  const tt = await totaisTerceirizados(empresaId, obraId);
+  const baseLucro = Math.max(0, orcamento - gastoSemComissao.t - tt.a_pagar_centavos);
   const rows = await db.all(
     `SELECT c.id, c.nome, c.telefone, c.percentual_centesimos,
             COALESCE(SUM(p.valor_centavos),0) AS pago_centavos
@@ -333,7 +342,7 @@ async function totaisComissoes(empresaId, obraId) {
   let combinado = 0;
   let pago = 0;
   const lista = rows.map((r) => {
-    const valorCent = Math.round((orcamento * r.percentual_centesimos) / 10000);
+    const valorCent = Math.round((baseLucro * r.percentual_centesimos) / 10000);
     const pagoCent = r.pago_centavos;
     const aPagar = Math.max(0, valorCent - pagoCent);
     combinado += valorCent;
@@ -343,7 +352,7 @@ async function totaisComissoes(empresaId, obraId) {
       valor_centavos: valorCent, pago_centavos: pagoCent, a_pagar_centavos: aPagar,
     };
   });
-  return { comissoes: lista, combinado_centavos: combinado, pago_centavos: pago, a_pagar_centavos: Math.max(0, combinado - pago) };
+  return { comissoes: lista, combinado_centavos: combinado, pago_centavos: pago, a_pagar_centavos: Math.max(0, combinado - pago), base_lucro_centavos: baseLucro };
 }
 
 // Quando a obra tem itens no orçamento, o total passa a ser a soma dos itens.
@@ -639,7 +648,7 @@ async function rotaGetObra(req, res, obraId) {
   const tc = await totaisComissoes(empresaId, obraId);
   send(res, 200, {
     ok: true,
-    obra: { ...publicObra(obra), ...t, falta_receber_centavos: Math.max(0, obra.orcamento_centavos - t.recebido_centavos), pode_gastar_centavos: obra.orcamento_centavos - t.gasto_centavos - tt.a_pagar_centavos - tc.a_pagar_centavos, mao_obra_combinado_centavos: tt.combinado_centavos, mao_obra_pago_centavos: tt.pago_centavos, mao_obra_a_pagar_centavos: tt.a_pagar_centavos, comissao_combinado_centavos: tc.combinado_centavos, comissao_pago_centavos: tc.pago_centavos, comissao_a_pagar_centavos: tc.a_pagar_centavos },
+    obra: { ...publicObra(obra), ...t, falta_receber_centavos: Math.max(0, obra.orcamento_centavos - t.recebido_centavos), pode_gastar_centavos: obra.orcamento_centavos - t.gasto_centavos - tt.a_pagar_centavos - tc.a_pagar_centavos, mao_obra_combinado_centavos: tt.combinado_centavos, mao_obra_pago_centavos: tt.pago_centavos, mao_obra_a_pagar_centavos: tt.a_pagar_centavos, comissao_combinado_centavos: tc.combinado_centavos, comissao_pago_centavos: tc.pago_centavos, comissao_a_pagar_centavos: tc.a_pagar_centavos, lucro_base_comissao_centavos: tc.base_lucro_centavos },
     itens, despesas, recebimentos, tarefas, fotos, materiais, medicoes, extras, parcelas, diarias,
     terceirizados: tt.terceirizados, pagamentos_terceirizado: pagamentosTerc,
     comissoes: tc.comissoes, pagamentos_comissao: pagamentosCom,
@@ -1348,9 +1357,9 @@ async function rotaUpdateComissao(req, res, obraId, comId) {
   if (b.telefone !== undefined) set('telefone', optStr(b.telefone, 'telefone', 30));
   if (b.percentual_centesimos !== undefined || b.percentualCentesimos !== undefined) {
     const novo = reqPercentual(b.percentual_centesimos ?? b.percentualCentesimos, 'percentual_centesimos');
-    const obra = await db.get('SELECT orcamento_centavos FROM obras WHERE id = ?', [obraId]);
+    const tc = await totaisComissoes(empresaId, obraId);
     const pago = await db.get('SELECT COALESCE(SUM(valor_centavos),0) AS t FROM pagamentos_comissao WHERE comissao_id = ?', [comId]);
-    const novoValor = Math.round((obra.orcamento_centavos * novo) / 10000);
+    const novoValor = Math.round((tc.base_lucro_centavos * novo) / 10000);
     if (novoValor < pago.t) return erro(res, 400, 'percentual não pode deixar o valor abaixo do já pago');
     set('percentual_centesimos', novo);
   }
@@ -1380,10 +1389,9 @@ async function rotaAddPagamentoComissao(req, res, obraId, comId) {
   const valor = reqInt(b.valor_centavos ?? b.valorCentavos, 'valor_centavos', 1);
   const data = reqData(b.data, 'data');
   const forma = b.forma_pagamento || b.formaPagamento ? reqEnum(b.forma_pagamento ?? b.formaPagamento, 'forma_pagamento', FORMAS) : null;
-  const obra = await db.get('SELECT orcamento_centavos FROM obras WHERE id = ?', [obraId]);
-  const valorComissao = Math.round((obra.orcamento_centavos * com.percentual_centesimos) / 10000);
-  const pago = await db.get('SELECT COALESCE(SUM(valor_centavos),0) AS t FROM pagamentos_comissao WHERE comissao_id = ?', [comId]);
-  const aPagar = valorComissao - pago.t;
+  const tc = await totaisComissoes(empresaId, obraId);
+  const item = tc.comissoes.find((c) => c.id === comId);
+  const aPagar = item ? item.a_pagar_centavos : 0;
   if (valor > aPagar) return erro(res, 400, 'pagamento maior que o valor a pagar');
   const despesaId = await db.insertReturningId(
     'INSERT INTO despesas (empresa_id, obra_id, descricao, categoria, valor_centavos, data) VALUES (?,?,?,?,?,?) RETURNING id',
@@ -1771,7 +1779,7 @@ async function rotaGetPdfPublico(req, res, token) {
 
 const rotas = [
   // Saúde (sem autenticação)
-  ['GET', /^\/$/, (req, res) => send(res, 200, { ok: true, app: 'reforma-na-mao-servidor', versao: '1.2.0' })],
+  ['GET', /^\/$/, (req, res) => send(res, 200, { ok: true, app: 'reforma-na-mao-servidor', versao: '1.3.0' })],
   ['GET', /^\/api\/saude$/, (req, res) => send(res, 200, { ok: true, banco: db.isPostgres() ? 'postgres' : 'sqlite' })],
   // Auth
   ['POST', /^\/api\/auth\/registrar$/, rotaAuthRegistrar],

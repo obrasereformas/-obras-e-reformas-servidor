@@ -129,7 +129,8 @@ async function call(method, path, body, token) {
   r = await call('GET', '/api/totais', undefined, token);
   ok('totais incluem a pagar de mão de obra', r.status === 200 && r.json.mao_obra_a_pagar_centavos === 0, r);
 
-  // Comissões: quem indica recebe de 5% a 50% do orçamento da obra.
+  // Comissões: quem indica recebe de 5% a 50% do LUCRO da obra
+  // (orçamento − gastos sem comissão − a pagar de terceirizados), não do total.
   r = await call('POST', `/api/obras/${obraId}/comissoes`, {
     nome: 'Carlos', telefone: '47966666666', percentual_centesimos: 1000,
   }, token);
@@ -137,18 +138,30 @@ async function call(method, path, body, token) {
   const comId = r.json.id;
 
   r = await call('GET', `/api/obras/${obraId}`, undefined, token);
-  ok('comissão calcula 10% do orçamento e desconta do pode gastar', r.json.obra.comissao_combinado_centavos === 10000 && r.json.obra.comissao_a_pagar_centavos === 10000 && r.json.obra.pode_gastar_centavos === 40000, r);
-  ok('obra lista a comissão', r.json.comissoes.length === 1 && r.json.comissoes[0].valor_centavos === 10000 && r.json.comissoes[0].pago_centavos === 0, r);
+  ok('comissão é 10% do lucro (R$ 1.000 − R$ 500 = R$ 500)', r.json.obra.comissao_combinado_centavos === 5000 && r.json.obra.comissao_a_pagar_centavos === 5000 && r.json.obra.pode_gastar_centavos === 45000 && r.json.obra.lucro_base_comissao_centavos === 50000, r);
+  ok('obra lista a comissão', r.json.comissoes.length === 1 && r.json.comissoes[0].valor_centavos === 5000 && r.json.comissoes[0].pago_centavos === 0, r);
+
+  r = await call('POST', `/api/obras/${obraId}/terceirizados`, {
+    nome: 'João 2', servico: 'Pedreiro', valor_combinado_centavos: 20000,
+  }, token);
+  ok('terceirizado para testar a base do lucro', r.status === 201 && r.json.id, r);
+  const terc2Id = r.json.id;
+
+  r = await call('GET', `/api/obras/${obraId}`, undefined, token);
+  ok('a pagar do terceirizado reduz o lucro base da comissão', r.json.obra.comissao_combinado_centavos === 3000 && r.json.obra.comissao_a_pagar_centavos === 3000 && r.json.obra.pode_gastar_centavos === 27000, r);
+
+  r = await call('DELETE', `/api/obras/${obraId}/terceirizados/${terc2Id}`, undefined, token);
+  ok('remover o terceirizado do teste', r.status === 200, r);
 
   r = await call('POST', `/api/obras/${obraId}/comissoes/${comId}/pagamentos`, {
     valor_centavos: 4000, data: '2026-12-10', forma_pagamento: 'pix',
   }, token);
-  ok('pagar parte da comissão', r.status === 201 && r.json.a_pagar_centavos === 6000, r);
+  ok('pagar parte da comissão', r.status === 201 && r.json.a_pagar_centavos === 1000, r);
   const pagComId = r.json.id;
 
   r = await call('GET', `/api/obras/${obraId}`, undefined, token);
   ok('pagamento da comissão virou despesa', r.json.obra.gasto_centavos === 54000 && r.json.despesas.some((d) => d.categoria === 'comissao' && d.valor_centavos === 4000), r);
-  ok('pago e a pagar da comissão', r.json.obra.comissao_pago_centavos === 4000 && r.json.obra.comissao_a_pagar_centavos === 6000 && r.json.obra.pode_gastar_centavos === 40000, r);
+  ok('pago e a pagar da comissão', r.json.obra.comissao_pago_centavos === 4000 && r.json.obra.comissao_a_pagar_centavos === 1000 && r.json.obra.pode_gastar_centavos === 45000, r);
 
   r = await call('POST', `/api/obras/${obraId}/comissoes/${comId}/pagamentos`, {
     valor_centavos: 7000, data: '2026-12-10', forma_pagamento: 'pix',
@@ -165,7 +178,7 @@ async function call(method, path, body, token) {
   ok('desfazer pagamento da comissão', r.status === 200, r);
 
   r = await call('GET', `/api/obras/${obraId}`, undefined, token);
-  ok('desfazer pagamento estorna a despesa de comissão', r.json.obra.gasto_centavos === 50000 && r.json.obra.comissao_pago_centavos === 0 && r.json.obra.comissao_a_pagar_centavos === 20000, r);
+  ok('desfazer pagamento estorna a despesa de comissão', r.json.obra.gasto_centavos === 50000 && r.json.obra.comissao_pago_centavos === 0 && r.json.obra.comissao_a_pagar_centavos === 10000, r);
 
   r = await call('DELETE', `/api/obras/${obraId}/comissoes/${comId}`, undefined, token);
   ok('excluir comissão sem pagamentos', r.status === 200, r);
