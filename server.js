@@ -1623,7 +1623,7 @@ async function main() {
   await db.init();
   const server = http.createServer(tratar);
   server.listen(PORT, HOST, () => {
-    console.log(`Reforma na Mão — servidor no ar em http://${HOST}:${PORT} (banco: ${db.isPostgres() ? 'postgres' : 'sqlite'})`);
+    console.log(`Obras e Reformas — servidor no ar em http://${HOST}:${PORT} (banco: ${db.isPostgres() ? 'postgres' : 'sqlite'})`);
   });
 }
 

@@ -42,7 +42,14 @@ function initSqlite() {
 
 async function initPostgres() {
   // Carregado só quando DATABASE_URL existe, para o modo SQLite não precisar de nada.
-  const { Pool } = require('pg');
+  const pg = require('pg');
+  // No Postgres, SUM() e COUNT() devolvem BIGINT e divisões devolvem NUMERIC,
+  // e o driver 'pg' entrega esses tipos como texto. Sem isso o servidor
+  // devolveria "33334" (texto) em vez de 33334 (número), e somas como
+  // recebido += "33334" virariam "033334". Por isso convertemos para número.
+  pg.types.setTypeParser(20, (v) => parseInt(v, 10)); // int8
+  pg.types.setTypeParser(1700, (v) => parseFloat(v)); // numeric
+  const { Pool } = pg;
   pgPool = new Pool({
     connectionString: process.env.DATABASE_URL,
     ssl: process.env.PGSSLMODE === 'disable' ? false : { rejectUnauthorized: false },
