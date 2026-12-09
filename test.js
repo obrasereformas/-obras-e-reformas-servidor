@@ -1,0 +1,108 @@
+// test.js — Teste rápido do servidor (roda com: node test.js)
+// Sobe contra um servidor já rodando em http://localhost:3000 (ou $BASE_URL).
+// Usa um e-mail novo a cada execução para não bater com cadastros anteriores.
+const BASE = (process.env.BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
+
+let falhas = 0;
+function ok(nome, cond, detalhe) {
+  console.log(`${cond ? 'PASS' : 'FAIL'}  ${nome}${cond ? '' : '  -> ' + JSON.stringify(detalhe)}`);
+  if (!cond) falhas++;
+}
+
+async function call(method, path, body, token) {
+  const r = await fetch(BASE + path, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: 'Bearer ' + token } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await r.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* corpo não-JSON */ }
+  return { status: r.status, json, text };
+}
+
+(async () => {
+  const email = `teste+${Date.now()}@exemplo.com`;
+
+  let r = await call('GET', '/api/saude');
+  ok('saúde responde', r.status === 200 && r.json && r.json.ok === true, r);
+
+  r = await call('POST', '/api/auth/registrar', { nome: 'Empresa Teste', email, senha: 'senha123' });
+  ok('registrar empresa', r.status === 201 && r.json.token, r);
+  const token = r.json.token;
+
+  r = await call('GET', '/api/empresa', undefined, token);
+  ok('ler empresa', r.status === 200 && r.json.empresa.email === email, r);
+
+  r = await call('PUT', '/api/empresa', {
+    nome: 'Empresa Teste', telefone: '47999999999', documento: '12.345.678/0001-90',
+    chave_pix: 'teste@exemplo.com', formas_pagamento: ['pix', 'boleto', 'cartao', 'a_vista'],
+    boleto_opcoes: ['entrada_15_30_45'], cartao_max_parcelas: 12,
+  }, token);
+  ok('salvar empresa', r.status === 200 && r.json.empresa.chave_pix === 'teste@exemplo.com', r);
+
+  r = await call('POST', '/api/obras', {
+    nome: 'Obra Teste', cliente: 'Cliente Teste', telefone: '47988888888',
+    orcamento_centavos: 1000000, status: 'andamento', data_inicio: '2026-12-09', previsao_fim: '2027-02-01',
+  }, token);
+  ok('criar obra', r.status === 201 && r.json.obra && r.json.obra.id, r);
+  const obraId = r.json.obra.id;
+
+  r = await call('POST', `/api/obras/${obraId}/itens`, {
+    descricao: 'Pintura da sala', quantidade_centesimos: 2000, unidade: 'm2', valor_unit_centavos: 5000,
+  }, token);
+  ok('adicionar item ao orçamento', r.status === 201, r);
+  ok('total do orçamento virou soma dos itens (20 m² x R$ 50 = R$ 1.000)', r.json.orcamento_centavos === 100000, r);
+
+  r = await call('POST', `/api/obras/${obraId}/despesas`, {
+    descricao: 'Tinta branca', categoria: 'material', valor_centavos: 50000, data: '2026-12-09',
+  }, token);
+  ok('lançar despesa', r.status === 201, r);
+
+  r = await call('POST', `/api/obras/${obraId}/tarefas`, { titulo: 'Preparar paredes' }, token);
+  ok('adicionar tarefa', r.status === 201, r);
+  const tarefaId = r.json.id;
+  r = await call('PATCH', `/api/obras/${obraId}/tarefas/${tarefaId}/toggle`, undefined, token);
+  ok('marcar tarefa como feita', r.status === 200 && r.json.feita === 1, r);
+
+  r = await call('POST', `/api/obras/${obraId}/parcelas/gerar`, {
+    forma: 'cartao', data_base: '2026-12-10', cartao_parcelas: 3,
+  }, token);
+  ok('gerar 3 parcelas de cartão', r.status === 200 && r.json.parcelas && r.json.parcelas.length === 3, r);
+  const parcelaId = r.json.parcelas[0].id;
+  ok('parcelas somam o orçamento', r.json.parcelas.reduce((s, p) => s + p.valor_centavos, 0) === 100000, r);
+
+  r = await call('POST', `/api/parcelas/${parcelaId}/pagar`, { data: '2026-12-10' }, token);
+  ok('marcar parcela como paga', r.status === 200 && r.json.recebimento_id, r);
+
+  r = await call('GET', `/api/obras/${obraId}`, undefined, token);
+  ok('ler obra com detalhe', r.status === 200 && r.json.obra.recebido_centavos > 0, r);
+  ok('recebido da obra bate com a parcela paga', r.json.obra.recebido_centavos === r.json.parcelas[0].valor_centavos, r);
+
+  r = await call('GET', '/api/totais', undefined, token);
+  ok('totais gerais', r.status === 200 && r.json.orcado_centavos === 100000 && r.json.gasto_centavos === 50000, r);
+
+  r = await call('GET', '/api/relatorio/lucro?mes=2026-12', undefined, token);
+  ok('relatório de lucro do mês', r.status === 200 && r.json.por_obra.length === 1, r);
+
+  r = await call('GET', '/api/financeiro', undefined, token);
+  ok('financeiro geral lista parcelas', r.status === 200 && r.json.parcelas.length === 3, r);
+
+  r = await call('POST', `/api/obras/${obraId}/portal/gerar`, undefined, token);
+  ok('gerar link do portal do cliente', r.status === 200 && r.json.token, r);
+  const portalToken = r.json.token;
+  r = await call('GET', `/api/public/portal/${portalToken}`);
+  ok('portal público abre sem login', r.status === 200 && r.json.obra && r.json.obra.nome === 'Obra Teste', r);
+
+  r = await call('GET', '/api/obras', undefined, 'token-invalido');
+  ok('sem token não entra', r.status === 401, r);
+
+  console.log(falhas === 0 ? '\nTUDO CERTO.' : `\n${falhas} FALHA(S).`);
+  process.exit(falhas === 0 ? 0 : 1);
+})().catch((e) => {
+  console.error('ERRO no teste:', e.message);
+  process.exit(1);
+});

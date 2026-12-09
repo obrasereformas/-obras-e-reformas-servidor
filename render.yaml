@@ -1,0 +1,19 @@
+# Blueprint do Render — cria o serviço web com 1 clique.
+# Como usar: no painel do Render, "New" > "Blueprint" e aponte para este repositório.
+# Depois, no painel do serviço, preencha a variável DATABASE_URL com a conexão
+# do Postgres gratuito do Supabase (ver README.md). Sem DATABASE_URL o serviço
+# sobe com SQLite, mas os dados somem quando o serviço reinicia — não use assim
+# para valer, só para testar.
+services:
+  - type: web
+    name: reforma-na-mao-servidor
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node server.js
+    healthCheckPath: /api/saude
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATABASE_URL
+        sync: false
