@@ -286,6 +286,27 @@ CREATE TABLE IF NOT EXISTS pagamentos_terceirizado (
   despesa_id INTEGER,
   criado_em TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS comissoes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+  obra_id INTEGER NOT NULL REFERENCES obras(id) ON DELETE CASCADE,
+  nome TEXT NOT NULL,
+  telefone TEXT,
+  percentual_centesimos INTEGER NOT NULL,
+  criado_em TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pagamentos_comissao (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+  obra_id INTEGER NOT NULL REFERENCES obras(id) ON DELETE CASCADE,
+  comissao_id INTEGER NOT NULL REFERENCES comissoes(id) ON DELETE CASCADE,
+  valor_centavos INTEGER NOT NULL,
+  data TEXT NOT NULL,
+  forma_pagamento TEXT,
+  observacao TEXT,
+  despesa_id INTEGER,
+  criado_em TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS servicos_catalogo (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
@@ -322,6 +343,8 @@ CREATE INDEX IF NOT EXISTS idx_parcelas_obra ON parcelas(obra_id);
 CREATE INDEX IF NOT EXISTS idx_parcelas_vencimento ON parcelas(vencimento);
 CREATE INDEX IF NOT EXISTS idx_terceirizados_obra ON terceirizados(obra_id);
 CREATE INDEX IF NOT EXISTS idx_pagamentos_terc ON pagamentos_terceirizado(terceirizado_id);
+CREATE INDEX IF NOT EXISTS idx_comissoes_obra ON comissoes(obra_id);
+CREATE INDEX IF NOT EXISTS idx_pagamentos_comissao ON pagamentos_comissao(comissao_id);
 CREATE INDEX IF NOT EXISTS idx_sessoes_token ON sessoes(token);
 CREATE INDEX IF NOT EXISTS idx_obras_portal_token ON obras(portal_token);
 CREATE INDEX IF NOT EXISTS idx_empresas_cartao_token ON empresas(cartao_token);
@@ -489,6 +512,27 @@ CREATE TABLE IF NOT EXISTS pagamentos_terceirizado (
   despesa_id INTEGER,
   criado_em TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS comissoes (
+  id SERIAL PRIMARY KEY,
+  empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+  obra_id INTEGER NOT NULL REFERENCES obras(id) ON DELETE CASCADE,
+  nome TEXT NOT NULL,
+  telefone TEXT,
+  percentual_centesimos INTEGER NOT NULL,
+  criado_em TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pagamentos_comissao (
+  id SERIAL PRIMARY KEY,
+  empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+  obra_id INTEGER NOT NULL REFERENCES obras(id) ON DELETE CASCADE,
+  comissao_id INTEGER NOT NULL REFERENCES comissoes(id) ON DELETE CASCADE,
+  valor_centavos INTEGER NOT NULL,
+  data TEXT NOT NULL,
+  forma_pagamento TEXT,
+  observacao TEXT,
+  despesa_id INTEGER,
+  criado_em TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS servicos_catalogo (
   id SERIAL PRIMARY KEY,
   empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
@@ -525,6 +569,8 @@ CREATE INDEX IF NOT EXISTS idx_parcelas_obra ON parcelas(obra_id);
 CREATE INDEX IF NOT EXISTS idx_parcelas_vencimento ON parcelas(vencimento);
 CREATE INDEX IF NOT EXISTS idx_terceirizados_obra ON terceirizados(obra_id);
 CREATE INDEX IF NOT EXISTS idx_pagamentos_terc ON pagamentos_terceirizado(terceirizado_id);
+CREATE INDEX IF NOT EXISTS idx_comissoes_obra ON comissoes(obra_id);
+CREATE INDEX IF NOT EXISTS idx_pagamentos_comissao ON pagamentos_comissao(comissao_id);
 CREATE INDEX IF NOT EXISTS idx_sessoes_token ON sessoes(token);
 CREATE INDEX IF NOT EXISTS idx_obras_portal_token ON obras(portal_token);
 CREATE INDEX IF NOT EXISTS idx_empresas_cartao_token ON empresas(cartao_token);

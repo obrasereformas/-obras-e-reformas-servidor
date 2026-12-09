@@ -83,7 +83,7 @@ const RE_DATA = /^\d{4}-\d{2}-\d{2}$/;
 const RE_MES = /^\d{4}-\d{2}$/;
 const FORMAS = ['pix', 'boleto', 'cartao', 'a_vista'];
 const STATUS_OBRA = ['andamento', 'pausada', 'concluida', 'cancelada'];
-const CATEGORIAS = ['material', 'mao_de_obra', 'equipamento', 'transporte', 'outro'];
+const CATEGORIAS = ['material', 'mao_de_obra', 'equipamento', 'transporte', 'comissao', 'outro'];
 const BOLETO_OPCOES = ['entrada_15_30_45', 'entrada_30_60_90', '15_30_45'];
 const MOMENTOS = ['antes', 'durante', 'depois'];
 
@@ -312,6 +312,38 @@ async function totaisTerceirizados(empresaId, obraId) {
     };
   });
   return { terceirizados: lista, combinado_centavos: combinado, pago_centavos: pago, a_pagar_centavos: Math.max(0, combinado - pago) };
+}
+
+// Totais de comissões de uma obra: quem indicou, percentual (5% a 50%) e valor.
+// O valor em reais é calculado do orçamento atual da obra: percentual_centesimos
+// guarda o percentual x100 (10% = 1000). O que já foi pago vira despesa de
+// comissão; o a pagar desconta do "pode gastar" da obra, igual ao terceirizado.
+async function totaisComissoes(empresaId, obraId) {
+  const obra = await db.get('SELECT orcamento_centavos FROM obras WHERE id = ? AND empresa_id = ?', [obraId, empresaId]);
+  const orcamento = obra ? obra.orcamento_centavos : 0;
+  const rows = await db.all(
+    `SELECT c.id, c.nome, c.telefone, c.percentual_centesimos,
+            COALESCE(SUM(p.valor_centavos),0) AS pago_centavos
+     FROM comissoes c LEFT JOIN pagamentos_comissao p ON p.comissao_id = c.id
+     WHERE c.obra_id = ? AND c.empresa_id = ?
+     GROUP BY c.id, c.nome, c.telefone, c.percentual_centesimos
+     ORDER BY c.id`,
+    [obraId, empresaId]
+  );
+  let combinado = 0;
+  let pago = 0;
+  const lista = rows.map((r) => {
+    const valorCent = Math.round((orcamento * r.percentual_centesimos) / 10000);
+    const pagoCent = r.pago_centavos;
+    const aPagar = Math.max(0, valorCent - pagoCent);
+    combinado += valorCent;
+    pago += pagoCent;
+    return {
+      id: r.id, nome: r.nome, telefone: r.telefone, percentual_centesimos: r.percentual_centesimos,
+      valor_centavos: valorCent, pago_centavos: pagoCent, a_pagar_centavos: aPagar,
+    };
+  });
+  return { comissoes: lista, combinado_centavos: combinado, pago_centavos: pago, a_pagar_centavos: Math.max(0, combinado - pago) };
 }
 
 // Quando a obra tem itens no orçamento, o total passa a ser a soma dos itens.
@@ -588,7 +620,7 @@ async function rotaGetObra(req, res, obraId) {
   if (!empresaId) return;
   const obra = await obraDaEmpresa(empresaId, obraId);
   if (!obra) return erro(res, 404, 'obra não encontrada');
-  const [itens, despesas, recebimentos, tarefas, fotos, materiais, medicoes, extras, parcelas, diarias, pagamentosTerc] = await Promise.all([
+  const [itens, despesas, recebimentos, tarefas, fotos, materiais, medicoes, extras, parcelas, diarias, pagamentosTerc, pagamentosCom] = await Promise.all([
     db.all('SELECT * FROM orcamento_itens WHERE obra_id = ? AND empresa_id = ? ORDER BY id', [obraId, empresaId]),
     db.all('SELECT * FROM despesas WHERE obra_id = ? AND empresa_id = ? ORDER BY data DESC, id DESC', [obraId, empresaId]),
     db.all('SELECT * FROM recebimentos WHERE obra_id = ? AND empresa_id = ? ORDER BY data DESC, id DESC', [obraId, empresaId]),
@@ -600,14 +632,17 @@ async function rotaGetObra(req, res, obraId) {
     db.all('SELECT * FROM parcelas WHERE obra_id = ? AND empresa_id = ? ORDER BY numero', [obraId, empresaId]),
     db.all('SELECT d.*, e.nome AS pessoa_nome, e.diaria_centavos FROM diarias d JOIN equipe e ON e.id = d.pessoa_id WHERE d.obra_id = ? AND d.empresa_id = ? ORDER BY d.data DESC', [obraId, empresaId]),
     db.all('SELECT p.*, t.nome AS terceirizado_nome, t.servico AS terceirizado_servico FROM pagamentos_terceirizado p JOIN terceirizados t ON t.id = p.terceirizado_id WHERE p.obra_id = ? AND p.empresa_id = ? ORDER BY p.data DESC, p.id DESC', [obraId, empresaId]),
+    db.all('SELECT p.*, c.nome AS comissao_nome FROM pagamentos_comissao p JOIN comissoes c ON c.id = p.comissao_id WHERE p.obra_id = ? AND p.empresa_id = ? ORDER BY p.data DESC, p.id DESC', [obraId, empresaId]),
   ]);
   const t = await totaisObra(empresaId, obraId);
   const tt = await totaisTerceirizados(empresaId, obraId);
+  const tc = await totaisComissoes(empresaId, obraId);
   send(res, 200, {
     ok: true,
-    obra: { ...publicObra(obra), ...t, falta_receber_centavos: Math.max(0, obra.orcamento_centavos - t.recebido_centavos), pode_gastar_centavos: obra.orcamento_centavos - t.gasto_centavos - tt.a_pagar_centavos, mao_obra_combinado_centavos: tt.combinado_centavos, mao_obra_pago_centavos: tt.pago_centavos, mao_obra_a_pagar_centavos: tt.a_pagar_centavos },
+    obra: { ...publicObra(obra), ...t, falta_receber_centavos: Math.max(0, obra.orcamento_centavos - t.recebido_centavos), pode_gastar_centavos: obra.orcamento_centavos - t.gasto_centavos - tt.a_pagar_centavos - tc.a_pagar_centavos, mao_obra_combinado_centavos: tt.combinado_centavos, mao_obra_pago_centavos: tt.pago_centavos, mao_obra_a_pagar_centavos: tt.a_pagar_centavos, comissao_combinado_centavos: tc.combinado_centavos, comissao_pago_centavos: tc.pago_centavos, comissao_a_pagar_centavos: tc.a_pagar_centavos },
     itens, despesas, recebimentos, tarefas, fotos, materiais, medicoes, extras, parcelas, diarias,
     terceirizados: tt.terceirizados, pagamentos_terceirizado: pagamentosTerc,
+    comissoes: tc.comissoes, pagamentos_comissao: pagamentosCom,
   });
 }
 
@@ -1270,6 +1305,107 @@ async function rotaDeletePagamentoTerceirizado(req, res, obraId, tercId, pagId) 
   send(res, 200, { ok: true });
 }
 
+// ---------------------------------------------------------------------------
+// Comissões: alguém indica um serviço e recebe de 5% a 50% do orçamento da
+// obra. O valor em reais é calculado do orçamento atual. Cada pagamento vira
+// despesa de comissão, e o a pagar desconta do "pode gastar", como o
+// terceirizado.
+// ---------------------------------------------------------------------------
+
+// Percentual em centésimos: 5% = 500, 50% = 5000.
+function reqPercentual(v, campo) {
+  return reqInt(v, campo, 500, 5000);
+}
+
+async function rotaAddComissao(req, res, obraId) {
+  const empresaId = await exigirAuth(req, res);
+  if (!empresaId) return;
+  if (!await obraDaEmpresa(empresaId, obraId)) return erro(res, 404, 'obra não encontrada');
+  const b = await readJson(req);
+  const id = await db.insertReturningId(
+    'INSERT INTO comissoes (empresa_id, obra_id, nome, telefone, percentual_centesimos, criado_em) VALUES (?,?,?,?,?,?) RETURNING id',
+    [
+      empresaId, obraId,
+      reqStr(b.nome, 'nome', 1, 120),
+      optStr(b.telefone, 'telefone', 30),
+      reqPercentual(b.percentual_centesimos ?? b.percentualCentesimos, 'percentual_centesimos'),
+      agoraIso(),
+    ]
+  );
+  send(res, 201, { ok: true, id });
+}
+
+async function rotaUpdateComissao(req, res, obraId, comId) {
+  const empresaId = await exigirAuth(req, res);
+  if (!empresaId) return;
+  const com = await db.get('SELECT * FROM comissoes WHERE id = ? AND obra_id = ? AND empresa_id = ?', [comId, obraId, empresaId]);
+  if (!com) return erro(res, 404, 'comissão não encontrada');
+  const b = await readJson(req);
+  const campos = [];
+  const vals = [];
+  const set = (col, v) => { campos.push(`${col} = ?`); vals.push(v); };
+  if (b.nome !== undefined) set('nome', reqStr(b.nome, 'nome', 1, 120));
+  if (b.telefone !== undefined) set('telefone', optStr(b.telefone, 'telefone', 30));
+  if (b.percentual_centesimos !== undefined || b.percentualCentesimos !== undefined) {
+    const novo = reqPercentual(b.percentual_centesimos ?? b.percentualCentesimos, 'percentual_centesimos');
+    const obra = await db.get('SELECT orcamento_centavos FROM obras WHERE id = ?', [obraId]);
+    const pago = await db.get('SELECT COALESCE(SUM(valor_centavos),0) AS t FROM pagamentos_comissao WHERE comissao_id = ?', [comId]);
+    const novoValor = Math.round((obra.orcamento_centavos * novo) / 10000);
+    if (novoValor < pago.t) return erro(res, 400, 'percentual não pode deixar o valor abaixo do já pago');
+    set('percentual_centesimos', novo);
+  }
+  if (campos.length === 0) return erro(res, 400, 'nada para atualizar');
+  vals.push(comId, obraId, empresaId);
+  await db.exec(`UPDATE comissoes SET ${campos.join(', ')} WHERE id = ? AND obra_id = ? AND empresa_id = ?`, vals);
+  send(res, 200, { ok: true });
+}
+
+async function rotaDeleteComissao(req, res, obraId, comId) {
+  const empresaId = await exigirAuth(req, res);
+  if (!empresaId) return;
+  const com = await db.get('SELECT * FROM comissoes WHERE id = ? AND obra_id = ? AND empresa_id = ?', [comId, obraId, empresaId]);
+  if (!com) return erro(res, 404, 'comissão não encontrada');
+  const pago = await db.get('SELECT COUNT(*) AS n FROM pagamentos_comissao WHERE comissao_id = ?', [comId]);
+  if (pago.n > 0) return erro(res, 400, 'comissão já tem pagamentos e não pode ser excluída');
+  await db.exec('DELETE FROM comissoes WHERE id = ? AND obra_id = ? AND empresa_id = ?', [comId, obraId, empresaId]);
+  send(res, 200, { ok: true });
+}
+
+async function rotaAddPagamentoComissao(req, res, obraId, comId) {
+  const empresaId = await exigirAuth(req, res);
+  if (!empresaId) return;
+  const com = await db.get('SELECT * FROM comissoes WHERE id = ? AND obra_id = ? AND empresa_id = ?', [comId, obraId, empresaId]);
+  if (!com) return erro(res, 404, 'comissão não encontrada');
+  const b = await readJson(req);
+  const valor = reqInt(b.valor_centavos ?? b.valorCentavos, 'valor_centavos', 1);
+  const data = reqData(b.data, 'data');
+  const forma = b.forma_pagamento || b.formaPagamento ? reqEnum(b.forma_pagamento ?? b.formaPagamento, 'forma_pagamento', FORMAS) : null;
+  const obra = await db.get('SELECT orcamento_centavos FROM obras WHERE id = ?', [obraId]);
+  const valorComissao = Math.round((obra.orcamento_centavos * com.percentual_centesimos) / 10000);
+  const pago = await db.get('SELECT COALESCE(SUM(valor_centavos),0) AS t FROM pagamentos_comissao WHERE comissao_id = ?', [comId]);
+  const aPagar = valorComissao - pago.t;
+  if (valor > aPagar) return erro(res, 400, 'pagamento maior que o valor a pagar');
+  const despesaId = await db.insertReturningId(
+    'INSERT INTO despesas (empresa_id, obra_id, descricao, categoria, valor_centavos, data) VALUES (?,?,?,?,?,?) RETURNING id',
+    [empresaId, obraId, `Comissão — ${com.nome}`, 'comissao', valor, data]
+  );
+  const id = await db.insertReturningId(
+    'INSERT INTO pagamentos_comissao (empresa_id, obra_id, comissao_id, valor_centavos, data, forma_pagamento, observacao, despesa_id, criado_em) VALUES (?,?,?,?,?,?,?,?,?) RETURNING id',
+    [empresaId, obraId, comId, valor, data, forma, optStr(b.observacao, 'observacao', 500), despesaId, agoraIso()]
+  );
+  send(res, 201, { ok: true, id, despesa_id: despesaId, a_pagar_centavos: aPagar - valor });
+}
+
+async function rotaDeletePagamentoComissao(req, res, obraId, comId, pagId) {
+  const empresaId = await exigirAuth(req, res);
+  if (!empresaId) return;
+  const pag = await db.get('SELECT * FROM pagamentos_comissao WHERE id = ? AND comissao_id = ? AND obra_id = ? AND empresa_id = ?', [pagId, comId, obraId, empresaId]);
+  if (!pag) return erro(res, 404, 'pagamento não encontrado');
+  if (pag.despesa_id) await db.exec('DELETE FROM despesas WHERE id = ? AND empresa_id = ?', [pag.despesa_id, empresaId]);
+  await db.exec('DELETE FROM pagamentos_comissao WHERE id = ? AND empresa_id = ?', [pagId, empresaId]);
+  send(res, 200, { ok: true });
+}
+
 async function rotaListCatalogo(req, res) {
   const empresaId = await exigirAuth(req, res);
   if (!empresaId) return;
@@ -1425,6 +1561,7 @@ async function rotaTotais(req, res) {
   let recebido = 0;
   let gasto = 0;
   let maoObraAPagar = 0;
+  let comissaoAPagar = 0;
   for (const o of obras) {
     orcado += o.orcamento_centavos;
     const t = await totaisObra(empresaId, o.id);
@@ -1432,6 +1569,8 @@ async function rotaTotais(req, res) {
     gasto += t.gasto_centavos;
     const tt = await totaisTerceirizados(empresaId, o.id);
     maoObraAPagar += tt.a_pagar_centavos;
+    const tc = await totaisComissoes(empresaId, o.id);
+    comissaoAPagar += tc.a_pagar_centavos;
   }
   const fin = await db.get(
     `SELECT
@@ -1450,6 +1589,7 @@ async function rotaTotais(req, res) {
     a_receber_centavos: fin.a_receber,
     vencido_centavos: fin.vencido,
     mao_obra_a_pagar_centavos: maoObraAPagar,
+    comissao_a_pagar_centavos: comissaoAPagar,
   });
 }
 
@@ -1631,7 +1771,7 @@ async function rotaGetPdfPublico(req, res, token) {
 
 const rotas = [
   // Saúde (sem autenticação)
-  ['GET', /^\/$/, (req, res) => send(res, 200, { ok: true, app: 'reforma-na-mao-servidor', versao: '1.1.0' })],
+  ['GET', /^\/$/, (req, res) => send(res, 200, { ok: true, app: 'reforma-na-mao-servidor', versao: '1.2.0' })],
   ['GET', /^\/api\/saude$/, (req, res) => send(res, 200, { ok: true, banco: db.isPostgres() ? 'postgres' : 'sqlite' })],
   // Auth
   ['POST', /^\/api\/auth\/registrar$/, rotaAuthRegistrar],
@@ -1695,6 +1835,12 @@ const rotas = [
   ['DELETE', /^\/api\/obras\/(\d+)\/terceirizados\/(\d+)$/, (req, res, m) => rotaDeleteTerceirizado(req, res, Number(m[1]), Number(m[2]))],
   ['POST', /^\/api\/obras\/(\d+)\/terceirizados\/(\d+)\/pagamentos$/, (req, res, m) => rotaAddPagamentoTerceirizado(req, res, Number(m[1]), Number(m[2]))],
   ['DELETE', /^\/api\/obras\/(\d+)\/terceirizados\/(\d+)\/pagamentos\/(\d+)$/, (req, res, m) => rotaDeletePagamentoTerceirizado(req, res, Number(m[1]), Number(m[2]), Number(m[3]))],
+  // Comissões
+  ['POST', /^\/api\/obras\/(\d+)\/comissoes$/, (req, res, m) => rotaAddComissao(req, res, Number(m[1]))],
+  ['PUT', /^\/api\/obras\/(\d+)\/comissoes\/(\d+)$/, (req, res, m) => rotaUpdateComissao(req, res, Number(m[1]), Number(m[2]))],
+  ['DELETE', /^\/api\/obras\/(\d+)\/comissoes\/(\d+)$/, (req, res, m) => rotaDeleteComissao(req, res, Number(m[1]), Number(m[2]))],
+  ['POST', /^\/api\/obras\/(\d+)\/comissoes\/(\d+)\/pagamentos$/, (req, res, m) => rotaAddPagamentoComissao(req, res, Number(m[1]), Number(m[2]))],
+  ['DELETE', /^\/api\/obras\/(\d+)\/comissoes\/(\d+)\/pagamentos\/(\d+)$/, (req, res, m) => rotaDeletePagamentoComissao(req, res, Number(m[1]), Number(m[2]), Number(m[3]))],
   // Financeiro
   ['GET', /^\/api\/financeiro$/, rotaListFinanceiro],
   ['POST', /^\/api\/obras\/(\d+)\/parcelas\/gerar$/, (req, res, m) => rotaGerarParcelas(req, res, Number(m[1]))],

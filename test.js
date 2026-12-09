@@ -129,6 +129,50 @@ async function call(method, path, body, token) {
   r = await call('GET', '/api/totais', undefined, token);
   ok('totais incluem a pagar de mão de obra', r.status === 200 && r.json.mao_obra_a_pagar_centavos === 0, r);
 
+  // Comissões: quem indica recebe de 5% a 50% do orçamento da obra.
+  r = await call('POST', `/api/obras/${obraId}/comissoes`, {
+    nome: 'Carlos', telefone: '47966666666', percentual_centesimos: 1000,
+  }, token);
+  ok('cadastrar comissão de 10%', r.status === 201 && r.json.id, r);
+  const comId = r.json.id;
+
+  r = await call('GET', `/api/obras/${obraId}`, undefined, token);
+  ok('comissão calcula 10% do orçamento e desconta do pode gastar', r.json.obra.comissao_combinado_centavos === 10000 && r.json.obra.comissao_a_pagar_centavos === 10000 && r.json.obra.pode_gastar_centavos === 40000, r);
+  ok('obra lista a comissão', r.json.comissoes.length === 1 && r.json.comissoes[0].valor_centavos === 10000 && r.json.comissoes[0].pago_centavos === 0, r);
+
+  r = await call('POST', `/api/obras/${obraId}/comissoes/${comId}/pagamentos`, {
+    valor_centavos: 4000, data: '2026-12-10', forma_pagamento: 'pix',
+  }, token);
+  ok('pagar parte da comissão', r.status === 201 && r.json.a_pagar_centavos === 6000, r);
+  const pagComId = r.json.id;
+
+  r = await call('GET', `/api/obras/${obraId}`, undefined, token);
+  ok('pagamento da comissão virou despesa', r.json.obra.gasto_centavos === 54000 && r.json.despesas.some((d) => d.categoria === 'comissao' && d.valor_centavos === 4000), r);
+  ok('pago e a pagar da comissão', r.json.obra.comissao_pago_centavos === 4000 && r.json.obra.comissao_a_pagar_centavos === 6000 && r.json.obra.pode_gastar_centavos === 40000, r);
+
+  r = await call('POST', `/api/obras/${obraId}/comissoes/${comId}/pagamentos`, {
+    valor_centavos: 7000, data: '2026-12-10', forma_pagamento: 'pix',
+  }, token);
+  ok('não deixa pagar comissão além do a pagar', r.status === 400, r);
+
+  r = await call('PUT', `/api/obras/${obraId}/comissoes/${comId}`, { percentual_centesimos: 6000 }, token);
+  ok('não aceita comissão de 60%', r.status === 400, r);
+
+  r = await call('PUT', `/api/obras/${obraId}/comissoes/${comId}`, { percentual_centesimos: 2000 }, token);
+  ok('mudar comissão para 20%', r.status === 200, r);
+
+  r = await call('DELETE', `/api/obras/${obraId}/comissoes/${comId}/pagamentos/${pagComId}`, undefined, token);
+  ok('desfazer pagamento da comissão', r.status === 200, r);
+
+  r = await call('GET', `/api/obras/${obraId}`, undefined, token);
+  ok('desfazer pagamento estorna a despesa de comissão', r.json.obra.gasto_centavos === 50000 && r.json.obra.comissao_pago_centavos === 0 && r.json.obra.comissao_a_pagar_centavos === 20000, r);
+
+  r = await call('DELETE', `/api/obras/${obraId}/comissoes/${comId}`, undefined, token);
+  ok('excluir comissão sem pagamentos', r.status === 200, r);
+
+  r = await call('GET', '/api/totais', undefined, token);
+  ok('totais incluem a pagar de comissão', r.status === 200 && r.json.comissao_a_pagar_centavos === 0, r);
+
   r = await call('GET', '/api/relatorio/lucro?mes=2026-12', undefined, token);
   ok('relatório de lucro do mês', r.status === 200 && r.json.por_obra.length === 1, r);
 

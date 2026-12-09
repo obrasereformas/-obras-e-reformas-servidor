@@ -147,6 +147,20 @@ O empreiteiro combina um valor com o terceirizado (ex.: pedreiro) e vai pagando 
 
 `GET /api/obras/:id` devolve `terceirizados[]` (cada um com `pago_centavos` e `a_pagar_centavos`), `pagamentos_terceirizado[]`, e na obra `mao_obra_combinado_centavos`, `mao_obra_pago_centavos` e `mao_obra_a_pagar_centavos`. `GET /api/totais` inclui `mao_obra_a_pagar_centavos` de todas as obras.
 
+### Comissões
+
+Alguém indica um serviço e recebe de 5% a 50% do orçamento da obra. O valor em reais é calculado do orçamento atual (`percentual_centesimos` guarda o percentual x100: 10% = 1000). Cada pagamento vira despesa de comissão, e o a pagar desconta do "pode gastar", como o terceirizado.
+
+| Método | Rota | Para que |
+|---|---|---|
+| POST | `/api/obras/:id/comissoes` | Cadastra: `nome, percentual_centesimos (500 a 5000), telefone?` |
+| PUT | `/api/obras/:id/comissoes/:id` | Edita nome, telefone e percentual (não deixa o valor ficar abaixo do já pago) |
+| DELETE | `/api/obras/:id/comissoes/:id` | Exclui (só sem pagamentos) |
+| POST | `/api/obras/:id/comissoes/:id/pagamentos` | Registra pagamento: `valor_centavos, data, forma_pagamento?, observacao?` — cria a despesa de comissão. Não deixa pagar mais que o a pagar |
+| DELETE | `/api/obras/:id/comissoes/:id/pagamentos/:id` | Desfaz o pagamento e estorna a despesa |
+
+`GET /api/obras/:id` devolve `comissoes[]` (cada uma com `valor_centavos`, `pago_centavos` e `a_pagar_centavos`), `pagamentos_comissao[]`, e na obra `comissao_combinado_centavos`, `comissao_pago_centavos` e `comissao_a_pagar_centavos`. `GET /api/totais` inclui `comissao_a_pagar_centavos` de todas as obras. A categoria `comissao` também vale para despesas lançadas à mão.
+
 ### Financeiro (parcelas)
 
 | Método | Rota | Para que |
