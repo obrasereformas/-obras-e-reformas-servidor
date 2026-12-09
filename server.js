@@ -284,6 +284,36 @@ async function totaisObra(empresaId, obraId) {
   };
 }
 
+// Totais de mão de obra terceirizada de uma obra: valor combinado, já pago e a pagar.
+// O que já foi pago vira despesa de mão de obra (o pagamento cria a despesa),
+// então o gasto da obra já inclui o pago; o a pagar é o que ainda falta e
+// desconta do "pode gastar" da obra.
+async function totaisTerceirizados(empresaId, obraId) {
+  const rows = await db.all(
+    `SELECT t.id, t.nome, t.telefone, t.servico, t.valor_combinado_centavos,
+            COALESCE(SUM(p.valor_centavos),0) AS pago_centavos
+     FROM terceirizados t LEFT JOIN pagamentos_terceirizado p ON p.terceirizado_id = t.id
+     WHERE t.obra_id = ? AND t.empresa_id = ?
+     GROUP BY t.id, t.nome, t.telefone, t.servico, t.valor_combinado_centavos
+     ORDER BY t.id`,
+    [obraId, empresaId]
+  );
+  let combinado = 0;
+  let pago = 0;
+  const lista = rows.map((r) => {
+    const pagoCent = r.pago_centavos;
+    const aPagar = Math.max(0, r.valor_combinado_centavos - pagoCent);
+    combinado += r.valor_combinado_centavos;
+    pago += pagoCent;
+    return {
+      id: r.id, nome: r.nome, telefone: r.telefone, servico: r.servico,
+      valor_combinado_centavos: r.valor_combinado_centavos,
+      pago_centavos: pagoCent, a_pagar_centavos: aPagar,
+    };
+  });
+  return { terceirizados: lista, combinado_centavos: combinado, pago_centavos: pago, a_pagar_centavos: Math.max(0, combinado - pago) };
+}
+
 // Quando a obra tem itens no orçamento, o total passa a ser a soma dos itens.
 // Sem itens, o valor manual é mantido.
 async function recalcOrcamento(empresaId, obraId) {
@@ -558,7 +588,7 @@ async function rotaGetObra(req, res, obraId) {
   if (!empresaId) return;
   const obra = await obraDaEmpresa(empresaId, obraId);
   if (!obra) return erro(res, 404, 'obra não encontrada');
-  const [itens, despesas, recebimentos, tarefas, fotos, materiais, medicoes, extras, parcelas, diarias] = await Promise.all([
+  const [itens, despesas, recebimentos, tarefas, fotos, materiais, medicoes, extras, parcelas, diarias, pagamentosTerc] = await Promise.all([
     db.all('SELECT * FROM orcamento_itens WHERE obra_id = ? AND empresa_id = ? ORDER BY id', [obraId, empresaId]),
     db.all('SELECT * FROM despesas WHERE obra_id = ? AND empresa_id = ? ORDER BY data DESC, id DESC', [obraId, empresaId]),
     db.all('SELECT * FROM recebimentos WHERE obra_id = ? AND empresa_id = ? ORDER BY data DESC, id DESC', [obraId, empresaId]),
@@ -569,12 +599,15 @@ async function rotaGetObra(req, res, obraId) {
     db.all('SELECT * FROM extras WHERE obra_id = ? AND empresa_id = ? ORDER BY id', [obraId, empresaId]),
     db.all('SELECT * FROM parcelas WHERE obra_id = ? AND empresa_id = ? ORDER BY numero', [obraId, empresaId]),
     db.all('SELECT d.*, e.nome AS pessoa_nome, e.diaria_centavos FROM diarias d JOIN equipe e ON e.id = d.pessoa_id WHERE d.obra_id = ? AND d.empresa_id = ? ORDER BY d.data DESC', [obraId, empresaId]),
+    db.all('SELECT p.*, t.nome AS terceirizado_nome, t.servico AS terceirizado_servico FROM pagamentos_terceirizado p JOIN terceirizados t ON t.id = p.terceirizado_id WHERE p.obra_id = ? AND p.empresa_id = ? ORDER BY p.data DESC, p.id DESC', [obraId, empresaId]),
   ]);
   const t = await totaisObra(empresaId, obraId);
+  const tt = await totaisTerceirizados(empresaId, obraId);
   send(res, 200, {
     ok: true,
-    obra: { ...publicObra(obra), ...t, falta_receber_centavos: Math.max(0, obra.orcamento_centavos - t.recebido_centavos), pode_gastar_centavos: obra.orcamento_centavos - t.gasto_centavos },
+    obra: { ...publicObra(obra), ...t, falta_receber_centavos: Math.max(0, obra.orcamento_centavos - t.recebido_centavos), pode_gastar_centavos: obra.orcamento_centavos - t.gasto_centavos - tt.a_pagar_centavos, mao_obra_combinado_centavos: tt.combinado_centavos, mao_obra_pago_centavos: tt.pago_centavos, mao_obra_a_pagar_centavos: tt.a_pagar_centavos },
     itens, despesas, recebimentos, tarefas, fotos, materiais, medicoes, extras, parcelas, diarias,
+    terceirizados: tt.terceirizados, pagamentos_terceirizado: pagamentosTerc,
   });
 }
 
@@ -1140,6 +1173,103 @@ async function rotaPagarDiarias(req, res, obraId, pessoaId) {
   send(res, 200, { ok: true, total_centavos: total, diarias: pendentes.length });
 }
 
+// ---------------------------------------------------------------------------
+// Mão de obra terceirizada: o empreiteiro combina um valor com o terceirizado
+// (ex.: pedreiro) e vai pagando aos poucos. Cada pagamento vira despesa de
+// mão de obra, então o gasto e o lucro da obra ficam certos sem lançar duas
+// vezes. O valor combinado que ainda não foi pago desconta do "pode gastar".
+// Na tela de Despesas, ao lançar uma despesa de mão de obra o aplicativo pode
+// escolher o terceirizado — nesse caso ele registra o pagamento aqui, e não
+// uma despesa solta.
+// ---------------------------------------------------------------------------
+
+async function rotaAddTerceirizado(req, res, obraId) {
+  const empresaId = await exigirAuth(req, res);
+  if (!empresaId) return;
+  if (!await obraDaEmpresa(empresaId, obraId)) return erro(res, 404, 'obra não encontrada');
+  const b = await readJson(req);
+  const id = await db.insertReturningId(
+    'INSERT INTO terceirizados (empresa_id, obra_id, nome, telefone, servico, valor_combinado_centavos, criado_em) VALUES (?,?,?,?,?,?,?) RETURNING id',
+    [
+      empresaId, obraId,
+      reqStr(b.nome, 'nome', 1, 120),
+      optStr(b.telefone, 'telefone', 30),
+      reqStr(b.servico, 'servico', 1, 120),
+      reqInt(b.valor_combinado_centavos ?? b.valorCombinadoCentavos, 'valor_combinado_centavos', 1),
+      agoraIso(),
+    ]
+  );
+  send(res, 201, { ok: true, id });
+}
+
+async function rotaUpdateTerceirizado(req, res, obraId, tercId) {
+  const empresaId = await exigirAuth(req, res);
+  if (!empresaId) return;
+  const terc = await db.get('SELECT * FROM terceirizados WHERE id = ? AND obra_id = ? AND empresa_id = ?', [tercId, obraId, empresaId]);
+  if (!terc) return erro(res, 404, 'terceirizado não encontrado');
+  const b = await readJson(req);
+  const campos = [];
+  const vals = [];
+  const set = (col, v) => { campos.push(`${col} = ?`); vals.push(v); };
+  if (b.nome !== undefined) set('nome', reqStr(b.nome, 'nome', 1, 120));
+  if (b.telefone !== undefined) set('telefone', optStr(b.telefone, 'telefone', 30));
+  if (b.servico !== undefined) set('servico', reqStr(b.servico, 'servico', 1, 120));
+  if (b.valor_combinado_centavos !== undefined || b.valorCombinadoCentavos !== undefined) {
+    const novo = reqInt(b.valor_combinado_centavos ?? b.valorCombinadoCentavos, 'valor_combinado_centavos', 1);
+    const pago = await db.get('SELECT COALESCE(SUM(valor_centavos),0) AS t FROM pagamentos_terceirizado WHERE terceirizado_id = ?', [tercId]);
+    if (novo < pago.t) return erro(res, 400, 'valor combinado não pode ser menor que o já pago');
+    set('valor_combinado_centavos', novo);
+  }
+  if (campos.length === 0) return erro(res, 400, 'nada para atualizar');
+  vals.push(tercId, obraId, empresaId);
+  await db.exec(`UPDATE terceirizados SET ${campos.join(', ')} WHERE id = ? AND obra_id = ? AND empresa_id = ?`, vals);
+  send(res, 200, { ok: true });
+}
+
+async function rotaDeleteTerceirizado(req, res, obraId, tercId) {
+  const empresaId = await exigirAuth(req, res);
+  if (!empresaId) return;
+  const terc = await db.get('SELECT * FROM terceirizados WHERE id = ? AND obra_id = ? AND empresa_id = ?', [tercId, obraId, empresaId]);
+  if (!terc) return erro(res, 404, 'terceirizado não encontrado');
+  const pago = await db.get('SELECT COUNT(*) AS n FROM pagamentos_terceirizado WHERE terceirizado_id = ?', [tercId]);
+  if (pago.n > 0) return erro(res, 400, 'terceirizado já tem pagamentos e não pode ser excluído');
+  await db.exec('DELETE FROM terceirizados WHERE id = ? AND obra_id = ? AND empresa_id = ?', [tercId, obraId, empresaId]);
+  send(res, 200, { ok: true });
+}
+
+async function rotaAddPagamentoTerceirizado(req, res, obraId, tercId) {
+  const empresaId = await exigirAuth(req, res);
+  if (!empresaId) return;
+  const terc = await db.get('SELECT * FROM terceirizados WHERE id = ? AND obra_id = ? AND empresa_id = ?', [tercId, obraId, empresaId]);
+  if (!terc) return erro(res, 404, 'terceirizado não encontrado');
+  const b = await readJson(req);
+  const valor = reqInt(b.valor_centavos ?? b.valorCentavos, 'valor_centavos', 1);
+  const data = reqData(b.data, 'data');
+  const forma = b.forma_pagamento || b.formaPagamento ? reqEnum(b.forma_pagamento ?? b.formaPagamento, 'forma_pagamento', FORMAS) : null;
+  const pago = await db.get('SELECT COALESCE(SUM(valor_centavos),0) AS t FROM pagamentos_terceirizado WHERE terceirizado_id = ?', [tercId]);
+  const aPagar = terc.valor_combinado_centavos - pago.t;
+  if (valor > aPagar) return erro(res, 400, 'pagamento maior que o valor a pagar');
+  const despesaId = await db.insertReturningId(
+    'INSERT INTO despesas (empresa_id, obra_id, descricao, categoria, valor_centavos, data) VALUES (?,?,?,?,?,?) RETURNING id',
+    [empresaId, obraId, `Mão de obra — ${terc.nome} (${terc.servico})`, 'mao_de_obra', valor, data]
+  );
+  const id = await db.insertReturningId(
+    'INSERT INTO pagamentos_terceirizado (empresa_id, obra_id, terceirizado_id, valor_centavos, data, forma_pagamento, observacao, despesa_id, criado_em) VALUES (?,?,?,?,?,?,?,?,?) RETURNING id',
+    [empresaId, obraId, tercId, valor, data, forma, optStr(b.observacao, 'observacao', 500), despesaId, agoraIso()]
+  );
+  send(res, 201, { ok: true, id, despesa_id: despesaId, a_pagar_centavos: aPagar - valor });
+}
+
+async function rotaDeletePagamentoTerceirizado(req, res, obraId, tercId, pagId) {
+  const empresaId = await exigirAuth(req, res);
+  if (!empresaId) return;
+  const pag = await db.get('SELECT * FROM pagamentos_terceirizado WHERE id = ? AND terceirizado_id = ? AND obra_id = ? AND empresa_id = ?', [pagId, tercId, obraId, empresaId]);
+  if (!pag) return erro(res, 404, 'pagamento não encontrado');
+  if (pag.despesa_id) await db.exec('DELETE FROM despesas WHERE id = ? AND empresa_id = ?', [pag.despesa_id, empresaId]);
+  await db.exec('DELETE FROM pagamentos_terceirizado WHERE id = ? AND empresa_id = ?', [pagId, empresaId]);
+  send(res, 200, { ok: true });
+}
+
 async function rotaListCatalogo(req, res) {
   const empresaId = await exigirAuth(req, res);
   if (!empresaId) return;
@@ -1294,11 +1424,14 @@ async function rotaTotais(req, res) {
   let orcado = 0;
   let recebido = 0;
   let gasto = 0;
+  let maoObraAPagar = 0;
   for (const o of obras) {
     orcado += o.orcamento_centavos;
     const t = await totaisObra(empresaId, o.id);
     recebido += t.recebido_centavos;
     gasto += t.gasto_centavos;
+    const tt = await totaisTerceirizados(empresaId, o.id);
+    maoObraAPagar += tt.a_pagar_centavos;
   }
   const fin = await db.get(
     `SELECT
@@ -1316,6 +1449,7 @@ async function rotaTotais(req, res) {
     saldo_centavos: recebido - gasto,
     a_receber_centavos: fin.a_receber,
     vencido_centavos: fin.vencido,
+    mao_obra_a_pagar_centavos: maoObraAPagar,
   });
 }
 
@@ -1497,7 +1631,7 @@ async function rotaGetPdfPublico(req, res, token) {
 
 const rotas = [
   // Saúde (sem autenticação)
-  ['GET', /^\/$/, (req, res) => send(res, 200, { ok: true, app: 'reforma-na-mao-servidor', versao: '1.0.0' })],
+  ['GET', /^\/$/, (req, res) => send(res, 200, { ok: true, app: 'reforma-na-mao-servidor', versao: '1.1.0' })],
   ['GET', /^\/api\/saude$/, (req, res) => send(res, 200, { ok: true, banco: db.isPostgres() ? 'postgres' : 'sqlite' })],
   // Auth
   ['POST', /^\/api\/auth\/registrar$/, rotaAuthRegistrar],
@@ -1555,6 +1689,12 @@ const rotas = [
   ['POST', /^\/api\/obras\/(\d+)\/diarias$/, (req, res, m) => rotaAddDiaria(req, res, Number(m[1]))],
   ['DELETE', /^\/api\/obras\/(\d+)\/diarias\/(\d+)$/, (req, res, m) => rotaDeleteDiaria(req, res, Number(m[1]), Number(m[2]))],
   ['POST', /^\/api\/obras\/(\d+)\/diarias\/(\d+)\/pagar$/, (req, res, m) => rotaPagarDiarias(req, res, Number(m[1]), Number(m[2]))],
+  // Mão de obra terceirizada
+  ['POST', /^\/api\/obras\/(\d+)\/terceirizados$/, (req, res, m) => rotaAddTerceirizado(req, res, Number(m[1]))],
+  ['PUT', /^\/api\/obras\/(\d+)\/terceirizados\/(\d+)$/, (req, res, m) => rotaUpdateTerceirizado(req, res, Number(m[1]), Number(m[2]))],
+  ['DELETE', /^\/api\/obras\/(\d+)\/terceirizados\/(\d+)$/, (req, res, m) => rotaDeleteTerceirizado(req, res, Number(m[1]), Number(m[2]))],
+  ['POST', /^\/api\/obras\/(\d+)\/terceirizados\/(\d+)\/pagamentos$/, (req, res, m) => rotaAddPagamentoTerceirizado(req, res, Number(m[1]), Number(m[2]))],
+  ['DELETE', /^\/api\/obras\/(\d+)\/terceirizados\/(\d+)\/pagamentos\/(\d+)$/, (req, res, m) => rotaDeletePagamentoTerceirizado(req, res, Number(m[1]), Number(m[2]), Number(m[3]))],
   // Financeiro
   ['GET', /^\/api\/financeiro$/, rotaListFinanceiro],
   ['POST', /^\/api\/obras\/(\d+)\/parcelas\/gerar$/, (req, res, m) => rotaGerarParcelas(req, res, Number(m[1]))],

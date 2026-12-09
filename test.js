@@ -85,6 +85,50 @@ async function call(method, path, body, token) {
   r = await call('GET', '/api/totais', undefined, token);
   ok('totais gerais', r.status === 200 && r.json.orcado_centavos === 100000 && r.json.gasto_centavos === 50000, r);
 
+  // Mão de obra terceirizada: combina valor, paga aos poucos, vira despesa.
+  r = await call('POST', `/api/obras/${obraId}/terceirizados`, {
+    nome: 'João', telefone: '47977777777', servico: 'Pedreiro', valor_combinado_centavos: 30000,
+  }, token);
+  ok('cadastrar terceirizado', r.status === 201 && r.json.id, r);
+  const tercId = r.json.id;
+
+  r = await call('GET', `/api/obras/${obraId}`, undefined, token);
+  ok('valor combinado desconta do pode gastar', r.json.obra.mao_obra_combinado_centavos === 30000 && r.json.obra.mao_obra_a_pagar_centavos === 30000 && r.json.obra.pode_gastar_centavos === 20000, r);
+  ok('obra lista o terceirizado', r.json.terceirizados.length === 1 && r.json.terceirizados[0].pago_centavos === 0, r);
+
+  r = await call('POST', `/api/obras/${obraId}/terceirizados/${tercId}/pagamentos`, {
+    valor_centavos: 10000, data: '2026-12-10', forma_pagamento: 'pix',
+  }, token);
+  ok('pagar parte ao terceirizado', r.status === 201 && r.json.a_pagar_centavos === 20000, r);
+  const pagTercId = r.json.id;
+
+  r = await call('GET', `/api/obras/${obraId}`, undefined, token);
+  ok('pagamento virou despesa de mão de obra', r.json.obra.gasto_centavos === 60000 && r.json.despesas.some((d) => d.categoria === 'mao_de_obra' && d.valor_centavos === 10000), r);
+  ok('pago e a pagar do terceirizado', r.json.obra.mao_obra_pago_centavos === 10000 && r.json.obra.mao_obra_a_pagar_centavos === 20000 && r.json.obra.pode_gastar_centavos === 20000, r);
+
+  r = await call('POST', `/api/obras/${obraId}/terceirizados/${tercId}/pagamentos`, {
+    valor_centavos: 25000, data: '2026-12-10', forma_pagamento: 'pix',
+  }, token);
+  ok('não deixa pagar mais que o a pagar', r.status === 400, r);
+
+  r = await call('PUT', `/api/obras/${obraId}/terceirizados/${tercId}`, { valor_combinado_centavos: 5000 }, token);
+  ok('não deixa baixar o combinado abaixo do já pago', r.status === 400, r);
+
+  r = await call('PUT', `/api/obras/${obraId}/terceirizados/${tercId}`, { valor_combinado_centavos: 40000 }, token);
+  ok('aumentar o valor combinado', r.status === 200, r);
+
+  r = await call('DELETE', `/api/obras/${obraId}/terceirizados/${tercId}/pagamentos/${pagTercId}`, undefined, token);
+  ok('desfazer pagamento ao terceirizado', r.status === 200, r);
+
+  r = await call('GET', `/api/obras/${obraId}`, undefined, token);
+  ok('desfazer pagamento estorna a despesa', r.json.obra.gasto_centavos === 50000 && r.json.obra.mao_obra_pago_centavos === 0 && r.json.obra.mao_obra_a_pagar_centavos === 40000, r);
+
+  r = await call('DELETE', `/api/obras/${obraId}/terceirizados/${tercId}`, undefined, token);
+  ok('excluir terceirizado sem pagamentos', r.status === 200, r);
+
+  r = await call('GET', '/api/totais', undefined, token);
+  ok('totais incluem a pagar de mão de obra', r.status === 200 && r.json.mao_obra_a_pagar_centavos === 0, r);
+
   r = await call('GET', '/api/relatorio/lucro?mes=2026-12', undefined, token);
   ok('relatório de lucro do mês', r.status === 200 && r.json.por_obra.length === 1, r);
 

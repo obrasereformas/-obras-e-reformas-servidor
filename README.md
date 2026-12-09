@@ -133,6 +133,20 @@ Base: `https://SEU-SERVIDOR/` (local: `http://localhost:3000`).
 | POST | `/api/obras/:id/extras/:id/recusar` | Recusa o extra |
 | DELETE | `/api/obras/:id/extras/:id` | Apaga o extra aguardando |
 
+### Mão de obra terceirizada
+
+O empreiteiro combina um valor com o terceirizado (ex.: pedreiro) e vai pagando aos poucos. O valor combinado que ainda não foi pago desconta do "pode gastar" da obra. Cada pagamento vira despesa de mão de obra, então o gasto e o lucro ficam certos sem lançar duas vezes. Na tela de Despesas, ao lançar uma despesa de mão de obra o aplicativo pode escolher o terceirizado — nesse caso ele registra o pagamento aqui, e não uma despesa solta.
+
+| Método | Rota | Para que |
+|---|---|---|
+| POST | `/api/obras/:id/terceirizados` | Cadastra: `nome, servico, valor_combinado_centavos, telefone?` |
+| PUT | `/api/obras/:id/terceirizados/:id` | Edita nome, telefone, serviço e valor combinado (não deixa baixar abaixo do já pago) |
+| DELETE | `/api/obras/:id/terceirizados/:id` | Exclui (só sem pagamentos) |
+| POST | `/api/obras/:id/terceirizados/:id/pagamentos` | Registra pagamento: `valor_centavos, data, forma_pagamento?, observacao?` — cria a despesa de mão de obra. Não deixa pagar mais que o a pagar |
+| DELETE | `/api/obras/:id/terceirizados/:id/pagamentos/:id` | Desfaz o pagamento e estorna a despesa |
+
+`GET /api/obras/:id` devolve `terceirizados[]` (cada um com `pago_centavos` e `a_pagar_centavos`), `pagamentos_terceirizado[]`, e na obra `mao_obra_combinado_centavos`, `mao_obra_pago_centavos` e `mao_obra_a_pagar_centavos`. `GET /api/totais` inclui `mao_obra_a_pagar_centavos` de todas as obras.
+
 ### Financeiro (parcelas)
 
 | Método | Rota | Para que |
